@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -17,12 +18,76 @@ struct AutoClickerApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+
+        // Because clicks are suppressed over the app's own window and the hotkey works anywhere,
+        // the window is optional: the menu bar item shows the state and can start/stop a run.
+        MenuBarExtra {
+            MenuContent(model: model)
+        } label: {
+            MenuBarLabel(model: model)
+        }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Keep running in the menu bar when the window is closed; quit from the menu bar item.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+}
+
+private struct MenuBarLabel: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "cursorarrow.click")
+            if model.isRunning {
+                Text(model.clickCount, format: .number.notation(.compactName))
+                    .monospacedDigit()
+            }
+        }
+        .accessibilityLabel(model.isRunning ? "Auto Clicker, clicking" : "Auto Clicker")
+    }
+}
+
+private struct MenuContent: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(model.isRunning ? "Stop Clicking" : "Start Clicking") {
+            model.toggle()
+        }
+
+        Divider()
+
+        Text(statusLine)
+
+        if !model.isTrusted {
+            Button("Grant Accessibility Access…") { model.openAccessibilitySettings() }
+        }
+
+        Divider()
+
+        Button("Show Window") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("Quit Auto Clicker") { NSApp.terminate(nil) }
+    }
+
+    private var statusLine: String {
+        if model.isRunning {
+            return "Clicking — \(model.clickCount.formatted()) clicks"
+        }
+        if model.lastRunCompleted {
+            return "Done — \(model.clickCount.formatted()) clicks"
+        }
+        if model.clickCount > 0 {
+            return "Stopped after \(model.clickCount.formatted()) clicks"
+        }
+        return "Ready — \(model.hotkey.displayString) to start"
     }
 }
 

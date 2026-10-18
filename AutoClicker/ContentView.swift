@@ -3,6 +3,19 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var model: AppModel
 
+    /// Minutes and hours are tucked away until they're needed, since most runs only use the
+    /// millisecond and second fields.
+    @State private var showAdvancedUnits = false
+
+    private static let intervalPresets: [(label: String, milliseconds: Int)] = [
+        ("50 ms", 50),
+        ("100 ms", 100),
+        ("250 ms", 250),
+        ("500 ms", 500),
+        ("1 s", 1_000),
+        ("5 s", 5_000),
+    ]
+
     var body: some View {
         VStack(spacing: 12) {
             if !model.isTrusted {
@@ -12,13 +25,15 @@ struct ContentView: View {
 
             header
 
+            // Settings stay editable while a run is in progress; the active run already has its
+            // own copy of the settings, so edits simply apply the next time you start.
             VStack(spacing: 12) {
                 intervalCard
                 mouseButtonCard
                 repeatCard
             }
-            .disabled(model.isRunning)
-            .opacity(model.isRunning ? 0.5 : 1)
+
+            runHint
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
@@ -35,12 +50,16 @@ struct ContentView: View {
         }
         .animation(.smooth(duration: 0.35), value: model.isRunning)
         .animation(.smooth(duration: 0.35), value: model.isTrusted)
+        .animation(.smooth(duration: 0.35), value: model.lastRunCompleted)
+        .onAppear {
+            showAdvancedUnits = model.settings.minutes > 0 || model.settings.hours > 0
+        }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             HStack(spacing: 18) {
                 StartStopButton(isRunning: model.isRunning, action: model.toggle)
 
@@ -48,11 +67,11 @@ struct ContentView: View {
                     Text(statusTitle)
                         .font(.system(size: 22, weight: .bold, design: .rounded))
                         .contentTransition(.opacity)
-                    Text(summary)
+                    Text(subtitle)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2, reservesSpace: true)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1, reservesSpace: true)
+                        .contentTransition(.opacity)
                     HotkeyRecorderButton(model: model)
                         .padding(.top, 4)
                 }
@@ -72,41 +91,74 @@ struct ContentView: View {
                 }
             }
 
-            if let limit = clickLimit {
-                ProgressView(value: Double(min(model.clickCount, limit)), total: Double(limit))
-                    .progressViewStyle(.linear)
-                    .tint(Theme.tint(running: model.isRunning))
+            if let limit = progressLimit {
+                progressRow(count: model.clickCount, limit: limit)
                     .transition(.opacity)
             }
         }
-        .padding(18)
+        .padding(Theme.cardPadding)
         .card()
     }
 
     private var statusTitle: String {
         if model.isRunning { return "Clicking" }
+        if model.lastRunCompleted { return "Done" }
         return model.clickCount > 0 ? "Stopped" : "Ready"
     }
 
-    private var summary: String {
-        let settings = model.settings
-        let interval = switch settings.intervalMode {
-        case .fixed:
-            "every \(Self.format(milliseconds: settings.fixedIntervalMilliseconds))"
-        case .random:
-            "every \(settings.randomRangeMilliseconds.lowerBound)–\(settings.randomRangeMilliseconds.upperBound) ms"
+    /// The line under the title: a live rate while clicking, otherwise a short outcome hint.
+    /// (The exact settings are shown in the cards below, so this doesn't restate them.)
+    private var subtitle: String {
+        if model.isRunning {
+            guard model.clicksPerSecond > 0 else { return "Starting…" }
+            return Self.formatRate(model.clicksPerSecond)
         }
-        let repeats = switch settings.repeatMode {
-        case .untilStopped: "until stopped"
-        case .count: settings.job.limit == 1 ? "once" : "\(settings.job.limit ?? 0) times"
-        }
-        return "\(settings.button.title) click \(interval), \(repeats)."
+        if model.lastRunCompleted { return "Finished all clicks." }
+        if model.clickCount > 0 { return "Stopped early." }
+        return "Ready when you are."
     }
 
-    /// The progress bar is shown for a counted run, while it runs or after it has clicked.
-    private var clickLimit: Int? {
-        guard let limit = model.settings.job.limit, model.isRunning || model.clickCount > 0 else { return nil }
-        return limit
+    private static func formatRate(_ rate: Double) -> String {
+        let period = 1 / max(rate, 0.0001)
+        if period >= 1 {
+            let milliseconds = Int((period * 1000).rounded())
+            return "≈ 1 click every \(format(milliseconds: milliseconds))"
+        }
+        let fractionDigits = rate < 10 ? 1 : 0
+        return "≈ \(rate.formatted(.number.precision(.fractionLength(fractionDigits)))) clicks/s"
+    }
+
+    /// The progress bar shows while a counted run is in progress, and stays at full once that run
+    /// has finished. It clears as soon as you edit any setting.
+    private var progressLimit: Int? {
+        if model.isRunning { return model.runningLimit }
+        if model.lastRunCompleted { return model.lastLimit }
+        return nil
+    }
+
+    private func progressRow(count: Int, limit: Int) -> some View {
+        let isDone = !model.isRunning && model.lastRunCompleted
+        let tint = isDone ? Color.green : Theme.tint(running: model.isRunning)
+        return HStack(spacing: 10) {
+            ProgressView(value: Double(min(count, limit)), total: Double(limit))
+                .progressViewStyle(.linear)
+                .tint(tint)
+            Text(isDone ? "Done" : "\(min(count, limit).formatted()) of \(limit.formatted())")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isDone ? tint : .secondary)
+                .fixedSize()
+        }
+        .animation(.snappy(duration: 0.25), value: isDone)
+    }
+
+    /// A fixed-height footnote so the window doesn't grow when a run starts.
+    private var runHint: some View {
+        Text("Changes apply to your next run.")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .opacity(model.isRunning ? 1 : 0)
+            .frame(height: 12)
+            .accessibilityHidden(!model.isRunning)
     }
 
     private static func format(milliseconds: Int) -> String {
@@ -138,8 +190,8 @@ struct ContentView: View {
                 .tint(.orange)
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(.orange.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.cornerRadius).strokeBorder(.orange.opacity(0.3)))
+        .background(RoundedRectangle(cornerRadius: Theme.cardRadius).fill(.orange.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(.orange.opacity(0.3)))
     }
 
     // MARK: - Settings cards
@@ -153,21 +205,68 @@ struct ContentView: View {
         } content: {
             switch model.settings.intervalMode {
             case .fixed:
-                HStack(spacing: 8) {
-                    UnitField(value: $model.settings.hours, unit: "hours")
-                    UnitField(value: $model.settings.minutes, unit: "minutes")
-                    UnitField(value: $model.settings.seconds, unit: "seconds")
-                    UnitField(value: $model.settings.milliseconds, unit: "milliseconds")
-                }
+                fixedIntervalContent
             case .random:
-                HStack(spacing: 12) {
-                    UnitField(value: $model.settings.randomMin, unit: "min · ms")
-                    Image(systemName: "arrow.left.and.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    UnitField(value: $model.settings.randomMax, unit: "max · ms")
+                randomIntervalContent
+            }
+        }
+    }
+
+    private var fixedIntervalContent: some View {
+        let hasLongUnits = model.settings.minutes > 0 || model.settings.hours > 0
+        let isExpanded = hasLongUnits || showAdvancedUnits
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(Self.intervalPresets, id: \.milliseconds) { preset in
+                    PresetChip(
+                        label: preset.label,
+                        isSelected: model.settings.fixedIntervalMilliseconds == preset.milliseconds
+                    ) {
+                        applyInterval(milliseconds: preset.milliseconds)
+                    }
                 }
             }
+
+            HStack(spacing: 8) {
+                UnitField(value: $model.settings.milliseconds, unit: "milliseconds")
+                UnitField(value: $model.settings.seconds, unit: "seconds")
+                if isExpanded {
+                    UnitField(value: $model.settings.minutes, unit: "minutes")
+                    UnitField(value: $model.settings.hours, unit: "hours")
+                }
+                if !hasLongUnits {
+                    DisclosureButton(isExpanded: isExpanded) {
+                        withAnimation(.snappy(duration: 0.25)) {
+                            showAdvancedUnits.toggle()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var randomIntervalContent: some View {
+        let range = model.settings.randomRangeMilliseconds
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                UnitField(value: $model.settings.randomMin, unit: "min")
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                UnitField(value: $model.settings.randomMax, unit: "max")
+            }
+            Text("≈ every \(Self.format(milliseconds: range.lowerBound))–\(Self.format(milliseconds: range.upperBound))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func applyInterval(milliseconds: Int) {
+        withAnimation(.snappy(duration: 0.2)) {
+            model.settings.hours = milliseconds / 3_600_000
+            model.settings.minutes = (milliseconds % 3_600_000) / 60_000
+            model.settings.seconds = (milliseconds % 60_000) / 1_000
+            model.settings.milliseconds = milliseconds % 1_000
         }
     }
 
@@ -208,10 +307,14 @@ struct ContentView: View {
                 .frame(height: UnitField.height)
             case .count:
                 HStack(spacing: 10) {
-                    UnitField(value: $model.settings.repeatCount, unit: "clicks", minimum: 1)
-                        .frame(width: 120)
-                    Stepper("Clicks", value: $model.settings.repeatCount, in: 1...1_000_000)
-                        .labelsHidden()
+                    UnitField(
+                        value: $model.settings.repeatCount,
+                        unit: "clicks",
+                        minimum: 1,
+                        maximum: 1_000_000,
+                        showsStepper: true
+                    )
+                    .frame(width: 150)
                     Spacer()
                 }
             }
@@ -222,7 +325,10 @@ struct ContentView: View {
 // MARK: - Theme
 
 private enum Theme {
-    static let cornerRadius: CGFloat = 14
+    static let cardRadius: CGFloat = 14
+    static let controlRadius: CGFloat = 10
+    static let chipRadius: CGFloat = 8
+    static let cardPadding: CGFloat = 16
 
     static let startColors = [Color(red: 0.33, green: 0.49, blue: 1.0), Color(red: 0.55, green: 0.33, blue: 0.98)]
     static let stopColors = [Color(red: 1.0, green: 0.45, blue: 0.33), Color(red: 0.93, green: 0.2, blue: 0.42)]
@@ -236,12 +342,12 @@ private extension View {
     /// The rounded, softly outlined surface every section sits on.
     func card() -> some View {
         background(
-            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.7))
                 .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08))
         )
     }
@@ -266,7 +372,7 @@ private struct SettingsCard<Accessory: View, Content: View>: View {
             }
             content
         }
-        .padding(14)
+        .padding(Theme.cardPadding)
         .card()
     }
 }
@@ -278,7 +384,7 @@ private struct CardTitleLabelStyle: LabelStyle {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.tint(running: false))
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.tint(running: false).opacity(0.14)))
+                .background(RoundedRectangle(cornerRadius: Theme.chipRadius).fill(Theme.tint(running: false).opacity(0.14)))
             configuration.title
         }
     }
@@ -393,40 +499,109 @@ private struct PillPicker<Value: Hashable>: View {
     }
 }
 
-/// A large, centered number box with its unit underneath.
+/// A quick-pick chip for a common click interval.
+private struct PresetChip: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? .white : .primary)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background {
+                    if isSelected {
+                        Capsule().fill(LinearGradient(colors: Theme.startColors, startPoint: .leading, endPoint: .trailing))
+                    } else {
+                        Capsule().fill(Color.primary.opacity(isHovering ? 0.1 : 0.05))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// A small square button that reveals or hides the minutes/hours fields.
+private struct DisclosureButton: View {
+    let isExpanded: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isExpanded ? "chevron.up" : "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34)
+                .frame(height: UnitField.height)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isExpanded ? "Hide minutes and hours" : "Add minutes and hours")
+        .accessibilityLabel(isExpanded ? "Hide minutes and hours" : "Show minutes and hours")
+    }
+}
+
+/// A large, centered number box with its unit underneath and an optional stepper.
 private struct UnitField: View {
     static let height: CGFloat = 58
 
     @Binding var value: Int
     let unit: String
     var minimum = 0
+    var maximum = Int.max
+    var showsStepper = false
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(spacing: 1) {
-            TextField(unit, value: clamped, format: .number.grouping(.never))
-                .textFieldStyle(.plain)
-                .labelsHidden()
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .multilineTextAlignment(.center)
-                .focused($isFocused)
-                .focusEffectDisabled()
-            Text(unit)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        HStack(spacing: 0) {
+            VStack(spacing: 1) {
+                TextField(unit, value: clamped, format: .number.grouping(.never))
+                    .textFieldStyle(.plain)
+                    .labelsHidden()
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .multilineTextAlignment(.center)
+                    .focused($isFocused)
+                    .focusEffectDisabled()
+                Text(unit)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+
+            if showsStepper {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+                    .padding(.vertical, 8)
+                stepper
+            }
         }
-        .padding(.horizontal, 6)
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(Color(nsColor: .textBackgroundColor))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .strokeBorder(
                     isFocused ? Theme.tint(running: false) : Color.primary.opacity(0.1),
                     lineWidth: isFocused ? 2 : 1
@@ -435,10 +610,43 @@ private struct UnitField: View {
         .contentShape(Rectangle())
         .onTapGesture { isFocused = true }
         .animation(.easeOut(duration: 0.15), value: isFocused)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue("\(value) \(unit)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: value = min(maximum, value + 1)
+            case .decrement: value = max(minimum, value - 1)
+            default: break
+            }
+        }
+    }
+
+    private var stepper: some View {
+        VStack(spacing: 0) {
+            stepButton(systemImage: "chevron.up", label: "Increase \(unit)") {
+                value = min(maximum, value + 1)
+            }
+            stepButton(systemImage: "chevron.down", label: "Decrease \(unit)") {
+                value = max(minimum, value - 1)
+            }
+        }
+        .frame(width: 30)
+    }
+
+    private func stepButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var clamped: Binding<Int> {
-        Binding(get: { value }, set: { value = max(minimum, $0) })
+        Binding(get: { value }, set: { value = min(maximum, max(minimum, $0)) })
     }
 }
 
@@ -461,11 +669,11 @@ private struct MouseButtonTile: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .fill(isSelected ? Theme.tint(running: false).opacity(0.12) : Color.primary.opacity(isHovering ? 0.06 : 0.03))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .strokeBorder(isSelected ? Theme.tint(running: false) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.5 : 1)
             )
             .contentShape(Rectangle())

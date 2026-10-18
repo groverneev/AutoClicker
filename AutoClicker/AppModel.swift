@@ -5,7 +5,10 @@ import Observation
 @Observable
 final class AppModel {
     var settings = ClickSettings.load() {
-        didSet { settings.save() }
+        didSet {
+            settings.save()
+            resetRunDisplayForEditedSettings()
+        }
     }
 
     var hotkey = Hotkey.load() {
@@ -25,12 +28,23 @@ final class AppModel {
     private(set) var clickCount = 0
     private(set) var isTrusted = AccessibilityPermission.isTrusted
 
+    /// Smoothed clicks-per-second estimate for the run in progress.
+    private(set) var clicksPerSecond: Double = 0
+
+    /// The click limit of the run in progress, or `nil` when clicking until stopped.
+    private(set) var runningLimit: Int?
+    /// The limit and outcome of the most recent run, so a finished run can show its full bar.
+    private(set) var lastLimit: Int?
+    private(set) var lastRunCompleted = false
+
     @ObservationIgnored private let exclusionZone = ExclusionZone()
     @ObservationIgnored private var session: ClickSession?
     @ObservationIgnored private var sessionID: UUID?
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var lastProgressAt: Date?
+    @ObservationIgnored private var lastProgressCount = 0
 
     init() {
         HotkeyCenter.shared.onPress = { [weak self] in self?.toggle() }
@@ -67,15 +81,23 @@ final class AppModel {
                     MainActor.assumeIsolated { self?.sessionProgressed(sessionID, count: count) }
                 }
             },
-            onFinish: { [weak self] count in
+            onFinish: { [weak self] count, completed in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.sessionFinished(sessionID, count: count) }
+                    MainActor.assumeIsolated {
+                        self?.sessionFinished(sessionID, count: count, completed: completed)
+                    }
                 }
             }
         )
         self.session = session
         self.sessionID = sessionID
         clickCount = 0
+        clicksPerSecond = 0
+        lastProgressAt = nil
+        lastProgressCount = 0
+        runningLimit = settings.job.limit
+        lastRunCompleted = false
+        lastLimit = nil
         isRunning = true
 
         // Keep App Nap from throttling the click thread while the app is in the background.
@@ -96,22 +118,58 @@ final class AppModel {
     private func sessionProgressed(_ id: UUID, count: Int) {
         guard id == sessionID else { return }
         clickCount = count
+        updateRate(for: count)
     }
 
-    private func sessionFinished(_ id: UUID, count: Int) {
+    private func sessionFinished(_ id: UUID, count: Int, completed: Bool) {
         guard id == sessionID else { return }
         clickCount = count
+        if completed {
+            lastRunCompleted = true
+            lastLimit = runningLimit
+        }
         cleanUpAfterSession()
+    }
+
+    /// Exponential moving average of clicks/sec, sampled from the throttled progress callbacks.
+    private func updateRate(for count: Int) {
+        let now = Date()
+        guard let last = lastProgressAt else {
+            lastProgressAt = now
+            lastProgressCount = count
+            return
+        }
+        let elapsed = now.timeIntervalSince(last)
+        guard elapsed >= 0.05 else { return }
+        let instantaneous = Double(count - lastProgressCount) / elapsed
+        clicksPerSecond = clicksPerSecond == 0
+            ? instantaneous
+            : clicksPerSecond * 0.6 + instantaneous * 0.4
+        lastProgressAt = now
+        lastProgressCount = count
     }
 
     private func cleanUpAfterSession() {
         session = nil
         sessionID = nil
         isRunning = false
+        runningLimit = nil
+        clicksPerSecond = 0
+        lastProgressAt = nil
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
         }
         activity = nil
+    }
+
+    /// Editing the settings clears the stale count/progress from the previous run, so the hero
+    /// doesn't keep showing a finished bar while you're setting up the next one.
+    private func resetRunDisplayForEditedSettings() {
+        guard !isRunning else { return }
+        clickCount = 0
+        lastRunCompleted = false
+        lastLimit = nil
+        clicksPerSecond = 0
     }
 
     // MARK: - Hotkey

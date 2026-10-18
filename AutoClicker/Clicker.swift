@@ -76,7 +76,7 @@ final class ClickSession: @unchecked Sendable {
     private let exclusionZone: ExclusionZone
     private let stopSignal = DispatchSemaphore(value: 0)
     private let onProgress: @Sendable (Int) -> Void
-    private let onFinish: @Sendable (Int) -> Void
+    private let onFinish: @Sendable (_ count: Int, _ completed: Bool) -> Void
 
     /// Minimum time between progress callbacks so fast intervals don't flood the main thread.
     private static let progressThrottle: UInt64 = 50_000_000
@@ -85,7 +85,7 @@ final class ClickSession: @unchecked Sendable {
         job: ClickJob,
         exclusionZone: ExclusionZone,
         onProgress: @escaping @Sendable (Int) -> Void,
-        onFinish: @escaping @Sendable (Int) -> Void
+        onFinish: @escaping @Sendable (_ count: Int, _ completed: Bool) -> Void
     ) {
         self.job = job
         self.exclusionZone = exclusionZone
@@ -131,7 +131,10 @@ final class ClickSession: @unchecked Sendable {
             }
         }
 
-        onFinish(count)
+        // A counted run is only "completed" if it reached its limit; a run that was stopped
+        // early (or was unlimited) reports `false`.
+        let completed = job.limit.map { count >= $0 } ?? false
+        onFinish(count, completed)
     }
 
     /// Posts a down/up pair at the current cursor position. Returns `false` if the click was
