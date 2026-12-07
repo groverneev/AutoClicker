@@ -2,12 +2,16 @@
 
 A small native auto clicker for Apple Silicon Macs, written in Swift and SwiftUI.
 
-- Fixed click interval (hours / minutes / seconds / milliseconds) or a random interval range,
-  with one-tap presets for the common speeds
-- Left, right, or middle mouse button
-- Repeat N times or until stopped
-- Global start/stop hotkey (default ⇧⌘S); click the hotkey button and press a new shortcut to change it
-- Clicks are skipped while the pointer is over the app's own window, so Stop is always reachable
+- Click every N milliseconds, seconds, minutes or hours, optionally varied by up to ± N ms;
+  a strip of ticks shows the rhythm and lights up as it clicks
+- Left, middle or right button, single or double clicks
+- Click wherever the pointer is, or at a fixed spot: choosing it dims the screen so you can click
+  the spot (the pointer is put back after each click)
+- Stop never, after a number of clicks, or after a set time; optional countdown of a few seconds
+  before the first click
+- Settings apply right away, even to a run in progress
+- Global start/stop shortcut (default ⇧⌘S); click the keycaps and press a new shortcut to change it
+- Clicks are skipped when they'd land on the app's own window, so Stop is always reachable
 - Menu bar item with live status, click count, and start/stop, so the window can stay closed.
   Closing the window keeps the app running in the menu bar; quit from that menu (or ⌘Q)
 

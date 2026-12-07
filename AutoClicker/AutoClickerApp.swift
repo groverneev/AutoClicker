@@ -10,13 +10,11 @@ struct AutoClickerApp: App {
         Window("Auto Clicker", id: "main") {
             ContentView(model: model)
                 .background(WindowAccessor { window in
-                    window.isMovableByWindowBackground = true
                     // Don't open with the first number field focused and its text selected.
                     DispatchQueue.main.async { window.makeFirstResponder(nil) }
                     model.attach(window: window)
                 })
         }
-        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
         // Because clicks are suppressed over the app's own window and the hotkey works anywhere,
@@ -42,7 +40,10 @@ private struct MenuBarLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "cursorarrow.click")
-            if model.isRunning {
+            if let countdown = model.countdown {
+                Text("\(countdown)")
+                    .monospacedDigit()
+            } else if model.isRunning {
                 Text(model.clickCount, format: .number.notation(.compactName))
                     .monospacedDigit()
             }
@@ -56,7 +57,7 @@ private struct MenuContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button(model.isRunning ? "Stop Clicking" : "Start Clicking") {
+        Button(model.countdown != nil ? "Cancel" : model.isRunning ? "Stop Clicking" : "Start Clicking") {
             model.toggle()
         }
 
@@ -78,6 +79,9 @@ private struct MenuContent: View {
     }
 
     private var statusLine: String {
+        if let countdown = model.countdown {
+            return "Starting in \(countdown)…"
+        }
         if model.isRunning {
             return "Clicking — \(model.clickCount.formatted()) clicks"
         }

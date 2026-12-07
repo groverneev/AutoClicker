@@ -12,29 +12,28 @@ struct HotkeyRecorderButton: View {
         Button {
             model.isRecordingHotkey ? stopRecording() : startRecording()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 if model.isRecordingHotkey {
-                    Image(systemName: "record.circle")
-                        .foregroundStyle(.red)
-                        .symbolEffect(.pulse)
-                    Text("Type a shortcut…")
+                    Text("Type a new shortcut")
                         .foregroundStyle(.primary)
+                    Text("esc to cancel")
+                        .foregroundStyle(.tertiary)
                 } else {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         ForEach(Array(model.hotkey.displayKeys.enumerated()), id: \.offset) { _, key in
                             Keycap(label: key)
                         }
                     }
-                    Text(isHovering ? "click to change" : "to start/stop")
+                    Text(isHovering ? "Click to change" : "starts and stops from any app")
                         .foregroundStyle(.secondary)
                 }
             }
-            .font(.caption.weight(.medium))
+            .font(.callout)
             .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(isHovering || model.isRecordingHotkey ? 0.07 : 0))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isHovering || model.isRecordingHotkey ? 0.06 : 0))
             )
             .padding(.horizontal, -6)
             .contentShape(Rectangle())
@@ -83,7 +82,7 @@ private struct Keycap: View {
 
     var body: some View {
         Text(label)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.primary)
             .padding(.horizontal, 5)
             .frame(minWidth: 20, minHeight: 20)

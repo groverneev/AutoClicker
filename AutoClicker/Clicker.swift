@@ -35,44 +35,48 @@ enum MouseButton: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// An immutable snapshot of what to click and how often.
-struct ClickJob: Sendable {
-    enum Interval: Sendable {
-        case fixed(milliseconds: Int)
-        case random(milliseconds: ClosedRange<Int>)
-
-        var nextDelayNanoseconds: UInt64 {
-            let ms = switch self {
-            case .fixed(let ms): ms
-            case .random(let range): Int.random(in: range)
-            }
-            return UInt64(max(1, ms)) * 1_000_000
-        }
+/// A snapshot of what to click, where, how often and when to stop.
+struct ClickJob: Sendable, Equatable {
+    enum Stop: Sendable, Equatable {
+        case never
+        case afterClicks(Int)
+        case afterTime(milliseconds: Int)
     }
 
-    var interval: Interval
+    /// Each wait between clicks is drawn from this range, in milliseconds.
+    var delay: ClosedRange<Int>
     var button: MouseButton
-    /// `nil` means click until stopped.
-    var limit: Int?
+    var isDouble: Bool
+    /// `nil` clicks wherever the pointer is.
+    var location: CGPoint?
+    var stop: Stop
+
+    var nextDelayNanoseconds: UInt64 {
+        UInt64(max(1, Int.random(in: delay))) * 1_000_000
+    }
+}
+
+/// A value shared between the main thread and the click thread.
+final class Locked<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Value
+
+    init(_ value: Value) { _value = value }
+
+    var value: Value {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
 }
 
 /// Screen area (in global CoreGraphics coordinates) where clicks are suppressed — the app's own
-/// window, so the clicker never clicks its own Stop button. Shared between the main thread and
-/// the click thread.
-final class ExclusionZone: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _rect: CGRect?
-
-    var rect: CGRect? {
-        get { lock.withLock { _rect } }
-        set { lock.withLock { _rect = newValue } }
-    }
-}
+/// window, so the clicker never clicks its own Stop button.
+typealias ExclusionZone = Locked<CGRect?>
 
 /// One run of the auto clicker on a dedicated high-priority thread. Create a new session for
-/// every start; a stopped session can't be restarted.
+/// every start; a stopped session can't be restarted. The job can be changed while it runs.
 final class ClickSession: @unchecked Sendable {
-    private let job: ClickJob
+    private let job: Locked<ClickJob>
     private let exclusionZone: ExclusionZone
     private let stopSignal = DispatchSemaphore(value: 0)
     private let onProgress: @Sendable (Int) -> Void
@@ -87,7 +91,7 @@ final class ClickSession: @unchecked Sendable {
         onProgress: @escaping @Sendable (Int) -> Void,
         onFinish: @escaping @Sendable (_ count: Int, _ completed: Bool) -> Void
     ) {
-        self.job = job
+        self.job = Locked(job)
         self.exclusionZone = exclusionZone
         self.onProgress = onProgress
         self.onFinish = onFinish
@@ -104,14 +108,22 @@ final class ClickSession: @unchecked Sendable {
         stopSignal.signal()
     }
 
+    /// Applies new settings from the next click on.
+    func update(_ newJob: ClickJob) {
+        job.value = newJob
+    }
+
     private func run() {
         let source = CGEventSource(stateID: .hidSystemState)
+        let startedAt = DispatchTime.now().uptimeNanoseconds
         var count = 0
         var lastReport: UInt64 = 0
-        var deadline = DispatchTime.now().uptimeNanoseconds
+        var deadline = startedAt
+        var completed = false
 
         while true {
-            if click(source: source) {
+            let job = job.value
+            if click(job, source: source) {
                 count += 1
             }
 
@@ -121,40 +133,62 @@ final class ClickSession: @unchecked Sendable {
                 onProgress(count)
             }
 
-            if let limit = job.limit, count >= limit { break }
-
             // Schedule against the previous deadline so the average rate doesn't drift, but don't
             // try to "catch up" with a burst if we fell behind.
-            deadline = max(deadline + job.interval.nextDelayNanoseconds, now)
+            deadline = max(deadline + job.nextDelayNanoseconds, now)
+
+            switch job.stop {
+            case .never:
+                break
+            case .afterClicks(let limit):
+                if count >= limit { completed = true }
+            case .afterTime(let milliseconds):
+                let end = startedAt + UInt64(milliseconds) * 1_000_000
+                if deadline >= end {
+                    // The next click would land after the time is up, so wait out the rest of the
+                    // time and finish.
+                    completed = stopSignal.wait(timeout: DispatchTime(uptimeNanoseconds: end)) == .timedOut
+                    onFinish(count, completed)
+                    return
+                }
+            }
+            if completed { break }
+
             if stopSignal.wait(timeout: DispatchTime(uptimeNanoseconds: deadline)) == .success {
                 break
             }
         }
 
-        // A counted run is only "completed" if it reached its limit; a run that was stopped
-        // early (or was unlimited) reports `false`.
-        let completed = job.limit.map { count >= $0 } ?? false
         onFinish(count, completed)
     }
 
-    /// Posts a down/up pair at the current cursor position. Returns `false` if the click was
-    /// suppressed because the cursor is over the app's own window.
-    private func click(source: CGEventSource?) -> Bool {
-        guard let location = CGEvent(source: nil)?.location else { return false }
-        if let zone = exclusionZone.rect, zone.contains(location) { return false }
+    /// Posts one click (or a double click) at the job's location or the current pointer position.
+    /// Returns `false` if the click was suppressed because it would land on the app's own window.
+    private func click(_ job: ClickJob, source: CGEventSource?) -> Bool {
+        guard let pointer = CGEvent(source: nil)?.location else { return false }
+        let location = job.location ?? pointer
+        if let zone = exclusionZone.value, zone.contains(location) { return false }
 
         let button = job.button
-        guard
-            let down = CGEvent(mouseEventSource: source, mouseType: button.downType,
-                               mouseCursorPosition: location, mouseButton: button.cgButton),
-            let up = CGEvent(mouseEventSource: source, mouseType: button.upType,
-                             mouseCursorPosition: location, mouseButton: button.cgButton)
-        else { return false }
+        for clickState in job.isDouble ? [1, 2] : [1] {
+            guard
+                let down = CGEvent(mouseEventSource: source, mouseType: button.downType,
+                                   mouseCursorPosition: location, mouseButton: button.cgButton),
+                let up = CGEvent(mouseEventSource: source, mouseType: button.upType,
+                                 mouseCursorPosition: location, mouseButton: button.cgButton)
+            else { return false }
+            down.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            up.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
 
-        down.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        // Clicking at a fixed spot moves the pointer there, so put it back where it was.
+        if location != pointer,
+           let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                              mouseCursorPosition: pointer, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
         return true
     }
 }
