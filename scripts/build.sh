@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+scripts/setup-signing.sh
 xcodegen generate --quiet
 mkdir -p build
 if ! xcodebuild -project AutoClicker.xcodeproj -scheme AutoClicker -configuration Release \

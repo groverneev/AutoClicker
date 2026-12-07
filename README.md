@@ -34,7 +34,9 @@ that pane until access is granted.
 macOS ties the Accessibility permission to the app's code signature. Builds are signed with a
 local self-signed identity named **AutoClicker Local Signing** (kept in
 `~/Library/Keychains/autoclicker-signing.keychain-db`) so the signature — and the permission —
-survives rebuilds. To use your Apple ID instead, set `CODE_SIGN_IDENTITY` to `Apple Development`
+survives rebuilds. `scripts/build.sh` runs `scripts/setup-signing.sh`, which creates that identity
+the first time and unlocks its keychain on every build, using a random password it keeps in your
+login keychain, so you never get a keychain password prompt. To use your Apple ID instead, set `CODE_SIGN_IDENTITY` to `Apple Development`
 and `DEVELOPMENT_TEAM` to your team ID in `project.yml`.
 
 The app isn't sandboxed (sandboxed apps can't post mouse events), so it can't be distributed
